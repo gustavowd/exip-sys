@@ -19,6 +19,11 @@ schema used by the other participants in the communication and must be
 recompiled with the library. This repository does not include the XSDs or a
 script for generating the grammar.
 
+The checked-in grammar marks its static productions read-only when built
+against the patched EXIP headers. If the grammar is regenerated, retain the
+conditional `PRODUCTION_CONST` definition and declarations so those
+productions can remain in flash.
+
 ## Requirements
 
 - Rust and Cargo;
@@ -119,8 +124,8 @@ unsupported values, and errors reported by EXIP.
 ## EXIP patches
 
 The pinned EXIP revision is patched at build time with the files in
-`patches/` (applied in name order after the checkout). They make the decoder
-return `EXIP_INVALID_EXI_INPUT` on malformed input instead of crashing:
+`patches/` (applied in name order after the checkout). The first patch makes
+the decoder return errors on malformed input instead of crashing:
 
 - bounds checks on value table indexes (local and global hits);
 - `assert`s reachable from input (`xsi:nil` content, `xsi:type` QName)
@@ -131,8 +136,23 @@ return `EXIP_INVALID_EXI_INPUT` on malformed input instead of crashing:
   string tables, so the next decode does not use freed memory;
 - a value outside any element is rejected before reading its value partition.
 
+The second patch makes the static SEP and EXI options grammar productions
+read-only, while productions created by built-in grammars remain writable.
+Other schema tables remain writable because EXIP updates them. The patch also
+changes the C type of `GrammarRule.production` to a pointer to const; C code
+that writes directly through that pointer must be adapted.
+
+With the default EXIP configuration, compiling the two schema objects for
+RISC-V moved 90,256 bytes from writable data to read-only sections. Actual RAM
+savings depend on the target configuration, linker script and final firmware:
+verify the ESP32-C6 linker map or size report, including flash consumption.
+
 When `EXIP_DIR` points to a local EXIP checkout, that source is used as is and
-the patches are not applied.
+the patches are not applied. Without the second patch, SEP productions remain
+writable and this optimization is unavailable. To enable it in a local
+checkout of the pinned revision, apply both patches in order yourself. Check
+that each patch applies cleanly before applying it, particularly if the
+checkout contains other changes.
 
 ## Tests
 

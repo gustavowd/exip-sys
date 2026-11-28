@@ -14,3 +14,12 @@ fn roundtrip() {
     );
     std::fs::write("target/roundtrip.exi", &exi).unwrap();
 }
+
+#[test]
+fn time_encoding_is_stable() {
+    let xml = r#"<Time xmlns="urn:ieee:std:2030.5:ns"><currentTime>1700000000</currentTime></Time>"#;
+    let encoded = exip_sys::xml_to_exi(xml).unwrap();
+    assert_eq!(encoded, [128, 151, 68, 7, 22, 125, 80, 50, 0]);
+    let decoded = exip_sys::exi_to_xml(&encoded).unwrap();
+    assert!(decoded.contains("<currentTime>1700000000</currentTime>"));
+}

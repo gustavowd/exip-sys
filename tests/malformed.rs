@@ -24,6 +24,18 @@ fn valid_samples_round_trip() {
 }
 
 #[test]
+fn repeated_unknown_elements_use_dynamic_grammar() {
+    let xml = format!(
+        r#"<Time xmlns="{NS}"><extension><child/><child/></extension></Time>"#
+    );
+    for _ in 0..3 {
+        let exi = exip_sys::xml_to_exi(&xml).expect("extension must encode");
+        let decoded = exip_sys::exi_to_xml(&exi).expect("extension must decode");
+        assert!(decoded.contains("<child/><child/>"));
+    }
+}
+
+#[test]
 fn bit_flips_do_not_crash() {
     for exi in samples() {
         for i in 0..exi.len() * 8 {

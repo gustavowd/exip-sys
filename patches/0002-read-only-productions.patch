@@ -1,0 +1,1911 @@
+Subject: Keep static grammar productions read-only
+
+Make production references read-only while initializing dynamically allocated
+productions through writable pointers. Keep built-in dynamic rules mutable.
+
+diff --git a/include/procTypes.h b/include/procTypes.h
+index 73c4e22..3936a44 100644
+--- a/include/procTypes.h
++++ b/include/procTypes.h
+@@ -648,10 +648,12 @@ typedef struct EventCode EventCode;
+ /** 
+  * A container for productions for a particular left-hand side non-terminal.
+  */
++#define EXIP_CONST_PRODUCTIONS 1
++
+ struct GrammarRule
+ {
+ 	/** Array of grammar productions with event code length 1 */
+-    Production* production;
++    const Production* production;
+ 
+     /** The number of productions */
+     Index pCount;
+diff --git a/src/contentIO/include/bodyDecode.h b/src/contentIO/include/bodyDecode.h
+index 1b8de11..871ae2d 100644
+--- a/src/contentIO/include/bodyDecode.h
++++ b/src/contentIO/include/bodyDecode.h
+@@ -97,7 +97,7 @@ errorCode decodeStringValue(EXIStream* strm, QNameID qnameID, String* value);
+  * @param[in] app_data Application data to be passed to the content handler callbacks
+  * @return Error handling code
+  */
+-errorCode decodeEventContent(EXIStream* strm, Production* prodHit, ContentHandler* handler, SmallIndex* nonTermID_out, void* app_data);
++errorCode decodeEventContent(EXIStream* strm, const Production* prodHit, ContentHandler* handler, SmallIndex* nonTermID_out, void* app_data);
+ 
+ /**
+  * @brief Decodes the value content item of an EXI event
+diff --git a/src/contentIO/src/EXISerializer.c b/src/contentIO/src/EXISerializer.c
+index 358c82d..7755bd8 100644
+--- a/src/contentIO/src/EXISerializer.c
++++ b/src/contentIO/src/EXISerializer.c
+@@ -1068,7 +1068,7 @@ errorCode serializeEvent(EXIStream* strm, EventCode ec, QName* qname)
+ {
+ 	errorCode tmp_err_code = EXIP_UNEXPECTED_ERROR;
+ 	GrammarRule* currentRule;
+-	Production* tmpProd = NULL;
++	const Production* tmpProd = NULL;
+ 
+ 	if(strm->gStack->currNonTermID >=  strm->gStack->grammar->count)
+ 		return EXIP_INCONSISTENT_PROC_STATE;
+diff --git a/src/contentIO/src/bodyDecode.c b/src/contentIO/src/bodyDecode.c
+index e323740..af44072 100644
+--- a/src/contentIO/src/bodyDecode.c
++++ b/src/contentIO/src/bodyDecode.c
+@@ -23,7 +23,7 @@
+ 
+ 
+ static errorCode stateMachineProdDecode(EXIStream* strm, GrammarRule* currentRule, SmallIndex* nonTermID_out, ContentHandler* handler, void* app_data);
+-static errorCode handleProduction(EXIStream* strm, Production* prodHit, SmallIndex* nonTermID_out, ContentHandler* handler, void* app_data);
++static errorCode handleProduction(EXIStream* strm, const Production* prodHit, SmallIndex* nonTermID_out, ContentHandler* handler, void* app_data);
+ static errorCode decodeQNameValue(EXIStream* strm, ContentHandler* handler, SmallIndex* nonTermID_out, void* app_data);
+ 
+ errorCode processNextProduction(EXIStream* strm, SmallIndex* nonTermID_out, ContentHandler* handler, void* app_data)
+@@ -122,7 +122,7 @@ errorCode processNextProduction(EXIStream* strm, SmallIndex* nonTermID_out, Cont
+ 	return stateMachineProdDecode(strm, currentRule, nonTermID_out, handler, app_data);
+ }
+ 
+-static errorCode handleProduction(EXIStream* strm, Production* prodHit, SmallIndex* nonTermID_out, ContentHandler* handler, void* app_data)
++static errorCode handleProduction(EXIStream* strm, const Production* prodHit, SmallIndex* nonTermID_out, ContentHandler* handler, void* app_data)
+ {
+ 	errorCode tmp_err_code = EXIP_UNEXPECTED_ERROR;
+ 	*nonTermID_out = GET_PROD_NON_TERM(prodHit->content);
+@@ -941,7 +941,7 @@ errorCode decodeStringValue(EXIStream* strm, QNameID qnameID, String* value)
+ 	return EXIP_OK;
+ }
+ 
+-errorCode decodeEventContent(EXIStream* strm, Production* prodHit, ContentHandler* handler,
++errorCode decodeEventContent(EXIStream* strm, const Production* prodHit, ContentHandler* handler,
+ 							SmallIndex* nonTermID_out, void* app_data)
+ {
+ 	errorCode tmp_err_code = EXIP_UNEXPECTED_ERROR;
+diff --git a/src/contentIO/src/bodyEncode.c b/src/contentIO/src/bodyEncode.c
+index ba6eab0..9f8b593 100644
+--- a/src/contentIO/src/bodyEncode.c
++++ b/src/contentIO/src/bodyEncode.c
+@@ -115,7 +115,7 @@ errorCode encodeProduction(EXIStream* strm, EventTypeClass eventClass, bool isSc
+ 	GrammarRule* currentRule;
+ 	EventCode ec;
+ 	Index j = 0;
+-	Production* tmpProd = NULL;
++	const Production* tmpProd = NULL;
+ 	Index prodCount;
+ 	unsigned int bitCount;
+ 	bool matchFound = false;
+diff --git a/src/contentIO/src/initSchemaInstance.c b/src/contentIO/src/initSchemaInstance.c
+index 01570d1..e240ec0 100644
+--- a/src/contentIO/src/initSchemaInstance.c
++++ b/src/contentIO/src/initSchemaInstance.c
+@@ -80,6 +80,7 @@ errorCode generateBuiltInTypesGrammars(EXIPSchema* schema)
+ 	QNameID typeQnameID;
+ 	Index typeId;
+ 	EXIGrammar grammar;
++	Production* production;
+ 	Index dynArrId;
+ 
+ 	// URI id 3 -> http://www.w3.org/2001/XMLSchema
+@@ -106,59 +107,63 @@ errorCode generateBuiltInTypesGrammars(EXIPSchema* schema)
+ 			// <xs:anyType> - The base complex type; complex ur-type
+ 			SET_CONTENT_INDEX(grammar.props, 1);
+ 
+-			grammar.rule[0].production = memManagedAllocate(&schema->memList, sizeof(Production)*4);
++			production = memManagedAllocate(&schema->memList, sizeof(Production)*4);
++
++			grammar.rule[0].production = production;
+ 			if(grammar.rule[0].production == NULL)
+ 				return EXIP_MEMORY_ALLOCATION_ERROR;
+ 
+-			SET_PROD_EXI_EVENT(grammar.rule[0].production[3].content, EVENT_AT_ALL);
+-			SET_PROD_NON_TERM(grammar.rule[0].production[3].content, 0);
+-			grammar.rule[0].production[3].typeId = INDEX_MAX;
+-			grammar.rule[0].production[3].qnameId.uriId = URI_MAX;
+-			grammar.rule[0].production[3].qnameId.lnId = LN_MAX;
+-
+-			SET_PROD_EXI_EVENT(grammar.rule[0].production[2].content, EVENT_SE_ALL);
+-			SET_PROD_NON_TERM(grammar.rule[0].production[2].content, 1);
+-			grammar.rule[0].production[2].typeId = INDEX_MAX;
+-			grammar.rule[0].production[2].qnameId.uriId = URI_MAX;
+-			grammar.rule[0].production[2].qnameId.lnId = LN_MAX;
+-
+-			SET_PROD_EXI_EVENT(grammar.rule[0].production[1].content, EVENT_EE);
+-			SET_PROD_NON_TERM(grammar.rule[0].production[1].content, GR_VOID_NON_TERMINAL);
+-			grammar.rule[0].production[1].typeId = INDEX_MAX;
+-			grammar.rule[0].production[1].qnameId.uriId = URI_MAX;
+-			grammar.rule[0].production[1].qnameId.lnId = LN_MAX;
+-
+-			SET_PROD_EXI_EVENT(grammar.rule[0].production[0].content, EVENT_CH);
+-			SET_PROD_NON_TERM(grammar.rule[0].production[0].content, 1);
+-			grammar.rule[0].production[0].typeId = INDEX_MAX;
+-			grammar.rule[0].production[0].qnameId.uriId = URI_MAX;
+-			grammar.rule[0].production[0].qnameId.lnId = LN_MAX;
++			SET_PROD_EXI_EVENT(production[3].content, EVENT_AT_ALL);
++			SET_PROD_NON_TERM(production[3].content, 0);
++			production[3].typeId = INDEX_MAX;
++			production[3].qnameId.uriId = URI_MAX;
++			production[3].qnameId.lnId = LN_MAX;
++
++			SET_PROD_EXI_EVENT(production[2].content, EVENT_SE_ALL);
++			SET_PROD_NON_TERM(production[2].content, 1);
++			production[2].typeId = INDEX_MAX;
++			production[2].qnameId.uriId = URI_MAX;
++			production[2].qnameId.lnId = LN_MAX;
++
++			SET_PROD_EXI_EVENT(production[1].content, EVENT_EE);
++			SET_PROD_NON_TERM(production[1].content, GR_VOID_NON_TERMINAL);
++			production[1].typeId = INDEX_MAX;
++			production[1].qnameId.uriId = URI_MAX;
++			production[1].qnameId.lnId = LN_MAX;
++
++			SET_PROD_EXI_EVENT(production[0].content, EVENT_CH);
++			SET_PROD_NON_TERM(production[0].content, 1);
++			production[0].typeId = INDEX_MAX;
++			production[0].qnameId.uriId = URI_MAX;
++			production[0].qnameId.lnId = LN_MAX;
+ 
+ 			grammar.rule[0].pCount = 4;
+ 			grammar.rule[0].meta = 0;
+ 			RULE_SET_CONTAIN_EE(grammar.rule[0].meta);
+ 
+-			grammar.rule[1].production = memManagedAllocate(&schema->memList, sizeof(Production)*3);
++			production = memManagedAllocate(&schema->memList, sizeof(Production)*3);
++
++			grammar.rule[1].production = production;
+ 			if(grammar.rule[1].production == NULL)
+ 				return EXIP_MEMORY_ALLOCATION_ERROR;
+ 
+-			SET_PROD_EXI_EVENT(grammar.rule[1].production[2].content, EVENT_SE_ALL);
+-			SET_PROD_NON_TERM(grammar.rule[1].production[2].content, 1);
+-			grammar.rule[1].production[2].typeId = INDEX_MAX;
+-			grammar.rule[1].production[2].qnameId.uriId = URI_MAX;
+-			grammar.rule[1].production[2].qnameId.lnId = LN_MAX;
++			SET_PROD_EXI_EVENT(production[2].content, EVENT_SE_ALL);
++			SET_PROD_NON_TERM(production[2].content, 1);
++			production[2].typeId = INDEX_MAX;
++			production[2].qnameId.uriId = URI_MAX;
++			production[2].qnameId.lnId = LN_MAX;
+ 
+-			SET_PROD_EXI_EVENT(grammar.rule[1].production[1].content, EVENT_EE);
+-			SET_PROD_NON_TERM(grammar.rule[1].production[1].content, GR_VOID_NON_TERMINAL);
+-			grammar.rule[1].production[1].typeId = INDEX_MAX;
+-			grammar.rule[1].production[1].qnameId.uriId = URI_MAX;
+-			grammar.rule[1].production[1].qnameId.lnId = LN_MAX;
++			SET_PROD_EXI_EVENT(production[1].content, EVENT_EE);
++			SET_PROD_NON_TERM(production[1].content, GR_VOID_NON_TERMINAL);
++			production[1].typeId = INDEX_MAX;
++			production[1].qnameId.uriId = URI_MAX;
++			production[1].qnameId.lnId = LN_MAX;
+ 
+-			SET_PROD_EXI_EVENT(grammar.rule[1].production[0].content, EVENT_CH);
+-			SET_PROD_NON_TERM(grammar.rule[1].production[0].content, 1);
+-			grammar.rule[1].production[0].typeId = INDEX_MAX;
+-			grammar.rule[1].production[0].qnameId.uriId = URI_MAX;
+-			grammar.rule[1].production[0].qnameId.lnId = LN_MAX;
++			SET_PROD_EXI_EVENT(production[0].content, EVENT_CH);
++			SET_PROD_NON_TERM(production[0].content, 1);
++			production[0].typeId = INDEX_MAX;
++			production[0].qnameId.uriId = URI_MAX;
++			production[0].qnameId.lnId = LN_MAX;
+ 
+ 			grammar.rule[1].pCount = 3;
+ 			grammar.rule[1].meta = 0;
+@@ -166,27 +171,30 @@ errorCode generateBuiltInTypesGrammars(EXIPSchema* schema)
+ 		}
+ 		else // a regular simple type
+ 		{
+-			grammar.rule[0].production = memManagedAllocate(&schema->memList, sizeof(Production));
++			production = memManagedAllocate(&schema->memList, sizeof(Production));
++			grammar.rule[0].production = production;
+ 			if(grammar.rule[0].production == NULL)
+ 				return EXIP_MEMORY_ALLOCATION_ERROR;
+ 
+-			SET_PROD_EXI_EVENT(grammar.rule[0].production[0].content, EVENT_CH);
+-			SET_PROD_NON_TERM(grammar.rule[0].production[0].content, 1);
+-			grammar.rule[0].production[0].typeId = typeId;
+-			grammar.rule[0].production[0].qnameId.uriId = URI_MAX;
+-			grammar.rule[0].production[0].qnameId.lnId = LN_MAX;
++			SET_PROD_EXI_EVENT(production[0].content, EVENT_CH);
++			SET_PROD_NON_TERM(production[0].content, 1);
++			production[0].typeId = typeId;
++			production[0].qnameId.uriId = URI_MAX;
++			production[0].qnameId.lnId = LN_MAX;
+ 			grammar.rule[0].pCount = 1;
+ 			grammar.rule[0].meta = 0;
+ 
+-			grammar.rule[1].production = memManagedAllocate(&schema->memList, sizeof(Production));
++			production = memManagedAllocate(&schema->memList, sizeof(Production));
++
++			grammar.rule[1].production = production;
+ 			if(grammar.rule[1].production == NULL)
+ 				return EXIP_MEMORY_ALLOCATION_ERROR;
+ 
+-			SET_PROD_EXI_EVENT(grammar.rule[1].production[0].content, EVENT_EE);
+-			SET_PROD_NON_TERM(grammar.rule[1].production[0].content, GR_VOID_NON_TERMINAL);
+-			grammar.rule[1].production[0].typeId = INDEX_MAX;
+-			grammar.rule[1].production[0].qnameId.uriId = URI_MAX;
+-			grammar.rule[1].production[0].qnameId.lnId = LN_MAX;
++			SET_PROD_EXI_EVENT(production[0].content, EVENT_EE);
++			SET_PROD_NON_TERM(production[0].content, GR_VOID_NON_TERMINAL);
++			production[0].typeId = INDEX_MAX;
++			production[0].qnameId.uriId = URI_MAX;
++			production[0].qnameId.lnId = LN_MAX;
+ 			grammar.rule[1].pCount = 1;
+ 			grammar.rule[1].meta = 0;
+ 			RULE_SET_CONTAIN_EE(grammar.rule[1].meta);
+diff --git a/src/contentIO/src/staticEXIOptions.c b/src/contentIO/src/staticEXIOptions.c
+index a15d72d..0ad9802 100644
+--- a/src/contentIO/src/staticEXIOptions.c
++++ b/src/contentIO/src/staticEXIOptions.c
+@@ -111,14 +111,14 @@ CONST CharType ops_LN_4_38[] = {0x76, 0x61, 0x6c, 0x75, 0x65, 0x50, 0x61, 0x72,
+ 
+ /** END_STRINGS_DEFINITONS */
+ 
+-static CONST Production ops_prod_0_0[1] =
++static const Production ops_prod_0_0[1] =
+ {
+     {
+         838860801, 0,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_0_1[1] =
++static const Production ops_prod_0_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -131,14 +131,14 @@ static CONST GrammarRule ops_rule_0[2] =
+     {ops_prod_0_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_1_0[1] =
++static const Production ops_prod_1_0[1] =
+ {
+     {
+         838860801, 1,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_1_1[1] =
++static const Production ops_prod_1_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -151,14 +151,14 @@ static CONST GrammarRule ops_rule_1[2] =
+     {ops_prod_1_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_2_0[1] =
++static const Production ops_prod_2_0[1] =
+ {
+     {
+         838860801, 2,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_2_1[1] =
++static const Production ops_prod_2_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -171,14 +171,14 @@ static CONST GrammarRule ops_rule_2[2] =
+     {ops_prod_2_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_3_0[1] =
++static const Production ops_prod_3_0[1] =
+ {
+     {
+         838860801, 3,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_3_1[1] =
++static const Production ops_prod_3_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -191,14 +191,14 @@ static CONST GrammarRule ops_rule_3[2] =
+     {ops_prod_3_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_4_0[1] =
++static const Production ops_prod_4_0[1] =
+ {
+     {
+         838860801, 4,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_4_1[1] =
++static const Production ops_prod_4_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -211,14 +211,14 @@ static CONST GrammarRule ops_rule_4[2] =
+     {ops_prod_4_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_5_0[1] =
++static const Production ops_prod_5_0[1] =
+ {
+     {
+         838860801, 5,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_5_1[1] =
++static const Production ops_prod_5_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -231,14 +231,14 @@ static CONST GrammarRule ops_rule_5[2] =
+     {ops_prod_5_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_6_0[1] =
++static const Production ops_prod_6_0[1] =
+ {
+     {
+         838860801, 6,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_6_1[1] =
++static const Production ops_prod_6_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -251,14 +251,14 @@ static CONST GrammarRule ops_rule_6[2] =
+     {ops_prod_6_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_7_0[1] =
++static const Production ops_prod_7_0[1] =
+ {
+     {
+         838860801, 7,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_7_1[1] =
++static const Production ops_prod_7_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -271,14 +271,14 @@ static CONST GrammarRule ops_rule_7[2] =
+     {ops_prod_7_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_8_0[1] =
++static const Production ops_prod_8_0[1] =
+ {
+     {
+         838860801, 8,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_8_1[1] =
++static const Production ops_prod_8_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -291,14 +291,14 @@ static CONST GrammarRule ops_rule_8[2] =
+     {ops_prod_8_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_9_0[1] =
++static const Production ops_prod_9_0[1] =
+ {
+     {
+         838860801, 9,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_9_1[1] =
++static const Production ops_prod_9_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -311,14 +311,14 @@ static CONST GrammarRule ops_rule_9[2] =
+     {ops_prod_9_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_10_0[1] =
++static const Production ops_prod_10_0[1] =
+ {
+     {
+         838860801, 10,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_10_1[1] =
++static const Production ops_prod_10_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -331,14 +331,14 @@ static CONST GrammarRule ops_rule_10[2] =
+     {ops_prod_10_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_11_0[1] =
++static const Production ops_prod_11_0[1] =
+ {
+     {
+         838860801, 11,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_11_1[1] =
++static const Production ops_prod_11_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -351,7 +351,7 @@ static CONST GrammarRule ops_rule_11[2] =
+     {ops_prod_11_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_12_0[4] =
++static const Production ops_prod_12_0[4] =
+ {
+     {
+         838860801, INDEX_MAX,
+@@ -367,7 +367,7 @@ static CONST Production ops_prod_12_0[4] =
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_12_1[3] =
++static const Production ops_prod_12_1[3] =
+ {
+     {
+         838860801, INDEX_MAX,
+@@ -386,14 +386,14 @@ static CONST GrammarRule ops_rule_12[2] =
+     {ops_prod_12_1, 3, 1}
+ };
+ 
+-static CONST Production ops_prod_13_0[1] =
++static const Production ops_prod_13_0[1] =
+ {
+     {
+         838860801, 13,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_13_1[1] =
++static const Production ops_prod_13_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -406,14 +406,14 @@ static CONST GrammarRule ops_rule_13[2] =
+     {ops_prod_13_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_14_0[1] =
++static const Production ops_prod_14_0[1] =
+ {
+     {
+         838860801, 14,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_14_1[1] =
++static const Production ops_prod_14_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -426,14 +426,14 @@ static CONST GrammarRule ops_rule_14[2] =
+     {ops_prod_14_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_15_0[1] =
++static const Production ops_prod_15_0[1] =
+ {
+     {
+         838860801, 15,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_15_1[1] =
++static const Production ops_prod_15_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -446,14 +446,14 @@ static CONST GrammarRule ops_rule_15[2] =
+     {ops_prod_15_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_16_0[1] =
++static const Production ops_prod_16_0[1] =
+ {
+     {
+         838860801, 16,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_16_1[1] =
++static const Production ops_prod_16_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -466,14 +466,14 @@ static CONST GrammarRule ops_rule_16[2] =
+     {ops_prod_16_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_17_0[1] =
++static const Production ops_prod_17_0[1] =
+ {
+     {
+         838860801, 17,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_17_1[1] =
++static const Production ops_prod_17_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -486,14 +486,14 @@ static CONST GrammarRule ops_rule_17[2] =
+     {ops_prod_17_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_18_0[1] =
++static const Production ops_prod_18_0[1] =
+ {
+     {
+         838860801, 18,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_18_1[1] =
++static const Production ops_prod_18_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -506,14 +506,14 @@ static CONST GrammarRule ops_rule_18[2] =
+     {ops_prod_18_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_19_0[1] =
++static const Production ops_prod_19_0[1] =
+ {
+     {
+         838860801, 19,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_19_1[1] =
++static const Production ops_prod_19_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -526,14 +526,14 @@ static CONST GrammarRule ops_rule_19[2] =
+     {ops_prod_19_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_20_0[1] =
++static const Production ops_prod_20_0[1] =
+ {
+     {
+         838860801, 20,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_20_1[1] =
++static const Production ops_prod_20_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -546,14 +546,14 @@ static CONST GrammarRule ops_rule_20[2] =
+     {ops_prod_20_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_21_0[1] =
++static const Production ops_prod_21_0[1] =
+ {
+     {
+         838860801, 21,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_21_1[1] =
++static const Production ops_prod_21_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -566,14 +566,14 @@ static CONST GrammarRule ops_rule_21[2] =
+     {ops_prod_21_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_22_0[1] =
++static const Production ops_prod_22_0[1] =
+ {
+     {
+         838860801, 22,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_22_1[1] =
++static const Production ops_prod_22_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -586,14 +586,14 @@ static CONST GrammarRule ops_rule_22[2] =
+     {ops_prod_22_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_23_0[1] =
++static const Production ops_prod_23_0[1] =
+ {
+     {
+         838860801, 23,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_23_1[1] =
++static const Production ops_prod_23_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -606,14 +606,14 @@ static CONST GrammarRule ops_rule_23[2] =
+     {ops_prod_23_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_24_0[1] =
++static const Production ops_prod_24_0[1] =
+ {
+     {
+         838860801, 24,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_24_1[1] =
++static const Production ops_prod_24_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -626,14 +626,14 @@ static CONST GrammarRule ops_rule_24[2] =
+     {ops_prod_24_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_25_0[1] =
++static const Production ops_prod_25_0[1] =
+ {
+     {
+         838860801, 25,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_25_1[1] =
++static const Production ops_prod_25_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -646,14 +646,14 @@ static CONST GrammarRule ops_rule_25[2] =
+     {ops_prod_25_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_26_0[1] =
++static const Production ops_prod_26_0[1] =
+ {
+     {
+         838860801, 26,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_26_1[1] =
++static const Production ops_prod_26_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -666,14 +666,14 @@ static CONST GrammarRule ops_rule_26[2] =
+     {ops_prod_26_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_27_0[1] =
++static const Production ops_prod_27_0[1] =
+ {
+     {
+         838860801, 27,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_27_1[1] =
++static const Production ops_prod_27_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -686,14 +686,14 @@ static CONST GrammarRule ops_rule_27[2] =
+     {ops_prod_27_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_28_0[1] =
++static const Production ops_prod_28_0[1] =
+ {
+     {
+         838860801, 28,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_28_1[1] =
++static const Production ops_prod_28_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -706,14 +706,14 @@ static CONST GrammarRule ops_rule_28[2] =
+     {ops_prod_28_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_29_0[1] =
++static const Production ops_prod_29_0[1] =
+ {
+     {
+         838860801, 29,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_29_1[1] =
++static const Production ops_prod_29_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -726,14 +726,14 @@ static CONST GrammarRule ops_rule_29[2] =
+     {ops_prod_29_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_30_0[1] =
++static const Production ops_prod_30_0[1] =
+ {
+     {
+         838860801, 30,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_30_1[1] =
++static const Production ops_prod_30_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -746,14 +746,14 @@ static CONST GrammarRule ops_rule_30[2] =
+     {ops_prod_30_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_31_0[1] =
++static const Production ops_prod_31_0[1] =
+ {
+     {
+         838860801, 31,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_31_1[1] =
++static const Production ops_prod_31_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -766,14 +766,14 @@ static CONST GrammarRule ops_rule_31[2] =
+     {ops_prod_31_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_32_0[1] =
++static const Production ops_prod_32_0[1] =
+ {
+     {
+         838860801, 32,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_32_1[1] =
++static const Production ops_prod_32_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -786,14 +786,14 @@ static CONST GrammarRule ops_rule_32[2] =
+     {ops_prod_32_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_33_0[1] =
++static const Production ops_prod_33_0[1] =
+ {
+     {
+         838860801, 33,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_33_1[1] =
++static const Production ops_prod_33_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -806,14 +806,14 @@ static CONST GrammarRule ops_rule_33[2] =
+     {ops_prod_33_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_34_0[1] =
++static const Production ops_prod_34_0[1] =
+ {
+     {
+         838860801, 34,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_34_1[1] =
++static const Production ops_prod_34_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -826,14 +826,14 @@ static CONST GrammarRule ops_rule_34[2] =
+     {ops_prod_34_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_35_0[1] =
++static const Production ops_prod_35_0[1] =
+ {
+     {
+         838860801, 35,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_35_1[1] =
++static const Production ops_prod_35_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -846,14 +846,14 @@ static CONST GrammarRule ops_rule_35[2] =
+     {ops_prod_35_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_36_0[1] =
++static const Production ops_prod_36_0[1] =
+ {
+     {
+         838860801, 36,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_36_1[1] =
++static const Production ops_prod_36_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -866,14 +866,14 @@ static CONST GrammarRule ops_rule_36[2] =
+     {ops_prod_36_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_37_0[1] =
++static const Production ops_prod_37_0[1] =
+ {
+     {
+         838860801, 37,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_37_1[1] =
++static const Production ops_prod_37_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -886,14 +886,14 @@ static CONST GrammarRule ops_rule_37[2] =
+     {ops_prod_37_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_38_0[1] =
++static const Production ops_prod_38_0[1] =
+ {
+     {
+         838860801, 38,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_38_1[1] =
++static const Production ops_prod_38_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -906,14 +906,14 @@ static CONST GrammarRule ops_rule_38[2] =
+     {ops_prod_38_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_39_0[1] =
++static const Production ops_prod_39_0[1] =
+ {
+     {
+         838860801, 39,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_39_1[1] =
++static const Production ops_prod_39_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -926,14 +926,14 @@ static CONST GrammarRule ops_rule_39[2] =
+     {ops_prod_39_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_40_0[1] =
++static const Production ops_prod_40_0[1] =
+ {
+     {
+         838860801, 40,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_40_1[1] =
++static const Production ops_prod_40_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -946,14 +946,14 @@ static CONST GrammarRule ops_rule_40[2] =
+     {ops_prod_40_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_41_0[1] =
++static const Production ops_prod_41_0[1] =
+ {
+     {
+         838860801, 41,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_41_1[1] =
++static const Production ops_prod_41_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -966,14 +966,14 @@ static CONST GrammarRule ops_rule_41[2] =
+     {ops_prod_41_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_42_0[1] =
++static const Production ops_prod_42_0[1] =
+ {
+     {
+         838860801, 42,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_42_1[1] =
++static const Production ops_prod_42_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -986,14 +986,14 @@ static CONST GrammarRule ops_rule_42[2] =
+     {ops_prod_42_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_43_0[1] =
++static const Production ops_prod_43_0[1] =
+ {
+     {
+         838860801, 43,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_43_1[1] =
++static const Production ops_prod_43_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1006,14 +1006,14 @@ static CONST GrammarRule ops_rule_43[2] =
+     {ops_prod_43_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_44_0[1] =
++static const Production ops_prod_44_0[1] =
+ {
+     {
+         838860801, 44,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_44_1[1] =
++static const Production ops_prod_44_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1026,14 +1026,14 @@ static CONST GrammarRule ops_rule_44[2] =
+     {ops_prod_44_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_45_0[1] =
++static const Production ops_prod_45_0[1] =
+ {
+     {
+         838860801, 45,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_45_1[1] =
++static const Production ops_prod_45_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1046,7 +1046,7 @@ static CONST GrammarRule ops_rule_45[2] =
+     {ops_prod_45_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_46_0[1] =
++static const Production ops_prod_46_0[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1058,7 +1058,7 @@ static CONST GrammarRule ops_rule_46[1] =
+     {ops_prod_46_0, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_47_0[2] =
++static const Production ops_prod_47_0[2] =
+ {
+     {
+         503316482, 46,
+@@ -1068,14 +1068,14 @@ static CONST Production ops_prod_47_0[2] =
+         {4, 4}}
+ };
+ 
+-static CONST Production ops_prod_47_1[1] =
++static const Production ops_prod_47_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_47_2[1] =
++static const Production ops_prod_47_2[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1089,14 +1089,14 @@ static CONST GrammarRule ops_rule_47[3] =
+     {ops_prod_47_2, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_48_0[1] =
++static const Production ops_prod_48_0[1] =
+ {
+     {
+         838860801, 46,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_48_1[1] =
++static const Production ops_prod_48_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1109,14 +1109,14 @@ static CONST GrammarRule ops_rule_48[2] =
+     {ops_prod_48_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_49_0[1] =
++static const Production ops_prod_49_0[1] =
+ {
+     {
+         838860801, 47,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_49_1[1] =
++static const Production ops_prod_49_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1129,21 +1129,21 @@ static CONST GrammarRule ops_rule_49[2] =
+     {ops_prod_49_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_50_0[1] =
++static const Production ops_prod_50_0[1] =
+ {
+     {
+         536870913, INDEX_MAX,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_50_1[1] =
++static const Production ops_prod_50_1[1] =
+ {
+     {
+         536870914, INDEX_MAX,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_50_2[1] =
++static const Production ops_prod_50_2[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1157,7 +1157,7 @@ static CONST GrammarRule ops_rule_50[3] =
+     {ops_prod_50_2, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_51_0[7] =
++static const Production ops_prod_51_0[7] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1182,7 +1182,7 @@ static CONST Production ops_prod_51_0[7] =
+         {4, 0}}
+ };
+ 
+-static CONST Production ops_prod_51_1[7] =
++static const Production ops_prod_51_1[7] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1207,7 +1207,7 @@ static CONST Production ops_prod_51_1[7] =
+         {4, 0}}
+ };
+ 
+-static CONST Production ops_prod_51_2[5] =
++static const Production ops_prod_51_2[5] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1226,7 +1226,7 @@ static CONST Production ops_prod_51_2[5] =
+         {4, 32}}
+ };
+ 
+-static CONST Production ops_prod_51_3[4] =
++static const Production ops_prod_51_3[4] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1242,7 +1242,7 @@ static CONST Production ops_prod_51_3[4] =
+         {4, 37}}
+ };
+ 
+-static CONST Production ops_prod_51_4[3] =
++static const Production ops_prod_51_4[3] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1255,7 +1255,7 @@ static CONST Production ops_prod_51_4[3] =
+         {4, 38}}
+ };
+ 
+-static CONST Production ops_prod_51_5[2] =
++static const Production ops_prod_51_5[2] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1265,7 +1265,7 @@ static CONST Production ops_prod_51_5[2] =
+         {4, 8}}
+ };
+ 
+-static CONST Production ops_prod_51_6[2] =
++static const Production ops_prod_51_6[2] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1286,7 +1286,7 @@ static CONST GrammarRule ops_rule_51[7] =
+     {ops_prod_51_6, 2, 1}
+ };
+ 
+-static CONST Production ops_prod_52_0[6] =
++static const Production ops_prod_52_0[6] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1308,7 +1308,7 @@ static CONST Production ops_prod_52_0[6] =
+         {4, 13}}
+ };
+ 
+-static CONST Production ops_prod_52_1[5] =
++static const Production ops_prod_52_1[5] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1327,7 +1327,7 @@ static CONST Production ops_prod_52_1[5] =
+         {4, 29}}
+ };
+ 
+-static CONST Production ops_prod_52_2[4] =
++static const Production ops_prod_52_2[4] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1343,7 +1343,7 @@ static CONST Production ops_prod_52_2[4] =
+         {4, 26}}
+ };
+ 
+-static CONST Production ops_prod_52_3[3] =
++static const Production ops_prod_52_3[3] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1356,7 +1356,7 @@ static CONST Production ops_prod_52_3[3] =
+         {4, 5}}
+ };
+ 
+-static CONST Production ops_prod_52_4[2] =
++static const Production ops_prod_52_4[2] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1366,7 +1366,7 @@ static CONST Production ops_prod_52_4[2] =
+         {4, 27}}
+ };
+ 
+-static CONST Production ops_prod_52_5[1] =
++static const Production ops_prod_52_5[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1383,14 +1383,14 @@ static CONST GrammarRule ops_rule_52[6] =
+     {ops_prod_52_5, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_53_0[1] =
++static const Production ops_prod_53_0[1] =
+ {
+     {
+         838860801, 48,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_53_1[1] =
++static const Production ops_prod_53_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1403,7 +1403,7 @@ static CONST GrammarRule ops_rule_53[2] =
+     {ops_prod_53_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_54_0[4] =
++static const Production ops_prod_54_0[4] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1419,7 +1419,7 @@ static CONST Production ops_prod_54_0[4] =
+         {4, 36}}
+ };
+ 
+-static CONST Production ops_prod_54_1[3] =
++static const Production ops_prod_54_1[3] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1432,7 +1432,7 @@ static CONST Production ops_prod_54_1[3] =
+         {4, 30}}
+ };
+ 
+-static CONST Production ops_prod_54_2[2] =
++static const Production ops_prod_54_2[2] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1442,7 +1442,7 @@ static CONST Production ops_prod_54_2[2] =
+         {4, 2}}
+ };
+ 
+-static CONST Production ops_prod_54_3[1] =
++static const Production ops_prod_54_3[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1457,14 +1457,14 @@ static CONST GrammarRule ops_rule_54[4] =
+     {ops_prod_54_3, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_55_0[1] =
++static const Production ops_prod_55_0[1] =
+ {
+     {
+         838860801, 49,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_55_1[1] =
++static const Production ops_prod_55_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1477,7 +1477,7 @@ static CONST GrammarRule ops_rule_55[2] =
+     {ops_prod_55_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_56_0[4] =
++static const Production ops_prod_56_0[4] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1493,7 +1493,7 @@ static CONST Production ops_prod_56_0[4] =
+         {4, 7}}
+ };
+ 
+-static CONST Production ops_prod_56_1[3] =
++static const Production ops_prod_56_1[3] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1506,7 +1506,7 @@ static CONST Production ops_prod_56_1[3] =
+         {4, 14}}
+ };
+ 
+-static CONST Production ops_prod_56_2[2] =
++static const Production ops_prod_56_2[2] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1516,7 +1516,7 @@ static CONST Production ops_prod_56_2[2] =
+         {4, 31}}
+ };
+ 
+-static CONST Production ops_prod_56_3[1] =
++static const Production ops_prod_56_3[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1531,7 +1531,7 @@ static CONST GrammarRule ops_rule_56[4] =
+     {ops_prod_56_3, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_57_0[4] =
++static const Production ops_prod_57_0[4] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1547,7 +1547,7 @@ static CONST Production ops_prod_57_0[4] =
+         {4, 25}}
+ };
+ 
+-static CONST Production ops_prod_57_1[3] =
++static const Production ops_prod_57_1[3] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1560,7 +1560,7 @@ static CONST Production ops_prod_57_1[3] =
+         {4, 6}}
+ };
+ 
+-static CONST Production ops_prod_57_2[2] =
++static const Production ops_prod_57_2[2] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1570,7 +1570,7 @@ static CONST Production ops_prod_57_2[2] =
+         {4, 33}}
+ };
+ 
+-static CONST Production ops_prod_57_3[1] =
++static const Production ops_prod_57_3[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1585,14 +1585,14 @@ static CONST GrammarRule ops_rule_57[4] =
+     {ops_prod_57_3, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_58_0[1] =
++static const Production ops_prod_58_0[1] =
+ {
+     {
+         838860801, 50,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_58_1[1] =
++static const Production ops_prod_58_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1605,14 +1605,14 @@ static CONST GrammarRule ops_rule_58[2] =
+     {ops_prod_58_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_59_0[1] =
++static const Production ops_prod_59_0[1] =
+ {
+     {
+         838860801, 51,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_59_1[1] =
++static const Production ops_prod_59_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1625,14 +1625,14 @@ static CONST GrammarRule ops_rule_59[2] =
+     {ops_prod_59_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_60_0[1] =
++static const Production ops_prod_60_0[1] =
+ {
+     {
+         838860801, 52,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_60_1[1] =
++static const Production ops_prod_60_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1645,14 +1645,14 @@ static CONST GrammarRule ops_rule_60[2] =
+     {ops_prod_60_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_61_0[1] =
++static const Production ops_prod_61_0[1] =
+ {
+     {
+         838860801, 53,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_61_1[1] =
++static const Production ops_prod_61_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1665,14 +1665,14 @@ static CONST GrammarRule ops_rule_61[2] =
+     {ops_prod_61_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_62_0[1] =
++static const Production ops_prod_62_0[1] =
+ {
+     {
+         838860801, 54,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_62_1[1] =
++static const Production ops_prod_62_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1685,14 +1685,14 @@ static CONST GrammarRule ops_rule_62[2] =
+     {ops_prod_62_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_63_0[1] =
++static const Production ops_prod_63_0[1] =
+ {
+     {
+         838860801, 55,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_63_1[1] =
++static const Production ops_prod_63_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1705,14 +1705,14 @@ static CONST GrammarRule ops_rule_63[2] =
+     {ops_prod_63_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_64_0[1] =
++static const Production ops_prod_64_0[1] =
+ {
+     {
+         838860801, 56,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_64_1[1] =
++static const Production ops_prod_64_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1725,14 +1725,14 @@ static CONST GrammarRule ops_rule_64[2] =
+     {ops_prod_64_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_65_0[1] =
++static const Production ops_prod_65_0[1] =
+ {
+     {
+         838860801, 57,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_65_1[1] =
++static const Production ops_prod_65_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1745,14 +1745,14 @@ static CONST GrammarRule ops_rule_65[2] =
+     {ops_prod_65_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_66_0[1] =
++static const Production ops_prod_66_0[1] =
+ {
+     {
+         838860801, 58,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_66_1[1] =
++static const Production ops_prod_66_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1765,14 +1765,14 @@ static CONST GrammarRule ops_rule_66[2] =
+     {ops_prod_66_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_67_0[1] =
++static const Production ops_prod_67_0[1] =
+ {
+     {
+         838860801, 59,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_67_1[1] =
++static const Production ops_prod_67_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1785,14 +1785,14 @@ static CONST GrammarRule ops_rule_67[2] =
+     {ops_prod_67_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_68_0[1] =
++static const Production ops_prod_68_0[1] =
+ {
+     {
+         838860801, 60,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_68_1[1] =
++static const Production ops_prod_68_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1805,14 +1805,14 @@ static CONST GrammarRule ops_rule_68[2] =
+     {ops_prod_68_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_69_0[1] =
++static const Production ops_prod_69_0[1] =
+ {
+     {
+         838860801, 61,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_69_1[1] =
++static const Production ops_prod_69_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1825,14 +1825,14 @@ static CONST GrammarRule ops_rule_69[2] =
+     {ops_prod_69_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_70_0[1] =
++static const Production ops_prod_70_0[1] =
+ {
+     {
+         838860801, 62,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_70_1[1] =
++static const Production ops_prod_70_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1845,14 +1845,14 @@ static CONST GrammarRule ops_rule_70[2] =
+     {ops_prod_70_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_71_0[1] =
++static const Production ops_prod_71_0[1] =
+ {
+     {
+         838860801, 63,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_71_1[1] =
++static const Production ops_prod_71_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1865,14 +1865,14 @@ static CONST GrammarRule ops_rule_71[2] =
+     {ops_prod_71_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_72_0[1] =
++static const Production ops_prod_72_0[1] =
+ {
+     {
+         838860801, 64,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_72_1[1] =
++static const Production ops_prod_72_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1885,14 +1885,14 @@ static CONST GrammarRule ops_rule_72[2] =
+     {ops_prod_72_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_73_0[1] =
++static const Production ops_prod_73_0[1] =
+ {
+     {
+         838860801, 65,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_73_1[1] =
++static const Production ops_prod_73_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -1905,14 +1905,14 @@ static CONST GrammarRule ops_rule_73[2] =
+     {ops_prod_73_1, 1, 1}
+ };
+ 
+-static CONST Production ops_prod_74_0[1] =
++static const Production ops_prod_74_0[1] =
+ {
+     {
+         838860801, 66,
+         {URI_MAX, LN_MAX}}
+ };
+ 
+-static CONST Production ops_prod_74_1[1] =
++static const Production ops_prod_74_1[1] =
+ {
+     {
+         687865855, INDEX_MAX,
+@@ -2701,7 +2701,7 @@ static CONST UriEntry ops_uriEntry[5] =
+     }
+ };
+ 
+-static CONST Production ops_prod_doc_content[2] =
++static const Production ops_prod_doc_content[2] =
+ {
+     {
+         536870913, INDEX_MAX,
+@@ -2711,7 +2711,7 @@ static CONST Production ops_prod_doc_content[2] =
+         {4, 20}}
+ };
+ 
+-static CONST Production ops_prod_doc_end[1] =
++static const Production ops_prod_doc_end[1] =
+ {
+     {
+         0xAFFFFFF, INDEX_MAX,
+diff --git a/src/grammar/src/grammars.c b/src/grammar/src/grammars.c
+index 8d71430..ba8b141 100644
+--- a/src/grammar/src/grammars.c
++++ b/src/grammar/src/grammars.c
+@@ -25,6 +25,7 @@
+ errorCode createDocGrammar(EXIPSchema* schema, QNameID* elQnameArr, Index qnameCount)
+ {
+ 	GrammarRule* tmp_rule;
++	Production* production;
+ 
+ 	schema->docGrammar.count = DEF_DOC_GRAMMAR_RULE_NUMBER;
+ 	schema->docGrammar.props = 0;
+@@ -52,7 +53,8 @@ errorCode createDocGrammar(EXIPSchema* schema, QNameID* elQnameArr, Index qnameC
+ 		SET_SCHEMA_GR(schema->docGrammar.props);
+ 		tmp_code1 = qnameCount + 1;
+ 
+-		tmp_rule->production = (Production*) memManagedAllocate(&schema->memList, sizeof(Production)*tmp_code1);
++		production = (Production*) memManagedAllocate(&schema->memList, sizeof(Production)*tmp_code1);
++		tmp_rule->production = production;
+ 		if(tmp_rule->production == NULL)
+ 			return EXIP_MEMORY_ALLOCATION_ERROR;
+ 
+@@ -67,16 +69,17 @@ errorCode createDocGrammar(EXIPSchema* schema, QNameID* elQnameArr, Index qnameC
+ 
+ 		for(e = 0; e < qnameCount; e++)
+ 		{
+-			SET_PROD_EXI_EVENT(tmp_rule->production[qnameCount - e].content, EVENT_SE_QNAME);
+-			SET_PROD_NON_TERM(tmp_rule->production[qnameCount - e].content, GR_DOC_END);
+-			tmp_rule->production[qnameCount - e].typeId = GET_LN_URI_QNAME(schema->uriTable, elQnameArr[e]).elemGrammar;
+-			tmp_rule->production[qnameCount - e].qnameId = elQnameArr[e];
++			SET_PROD_EXI_EVENT(production[qnameCount - e].content, EVENT_SE_QNAME);
++			SET_PROD_NON_TERM(production[qnameCount - e].content, GR_DOC_END);
++			production[qnameCount - e].typeId = GET_LN_URI_QNAME(schema->uriTable, elQnameArr[e]).elemGrammar;
++			production[qnameCount - e].qnameId = elQnameArr[e];
+ 		}
+ 		tmp_rule->pCount = tmp_code1;
+ 	}
+ 	else
+ 	{
+-		tmp_rule->production = (Production*) memManagedAllocate(&schema->memList, sizeof(Production));
++		production = (Production*) memManagedAllocate(&schema->memList, sizeof(Production));
++		tmp_rule->production = production;
+ 		if(tmp_rule->production == NULL)
+ 			return EXIP_MEMORY_ALLOCATION_ERROR;
+ 
+@@ -88,11 +91,11 @@ errorCode createDocGrammar(EXIPSchema* schema, QNameID* elQnameArr, Index qnameC
+ 	 * DocContent :
+ 	 *				SE (*) DocEnd	0
+ 	 */
+-	SET_PROD_EXI_EVENT(tmp_rule->production[0].content, EVENT_SE_ALL);
+-	SET_PROD_NON_TERM(tmp_rule->production[0].content, GR_DOC_END);
+-	tmp_rule->production[0].typeId = INDEX_MAX;
+-	tmp_rule->production[0].qnameId.uriId = URI_MAX;
+-	tmp_rule->production[0].qnameId.lnId = LN_MAX;
++	SET_PROD_EXI_EVENT(production[0].content, EVENT_SE_ALL);
++	SET_PROD_NON_TERM(production[0].content, GR_DOC_END);
++	production[0].typeId = INDEX_MAX;
++	production[0].qnameId.uriId = URI_MAX;
++	production[0].qnameId.lnId = LN_MAX;
+ 
+ 	/* Rule for Document end */
+ 	/* 
+@@ -104,15 +107,16 @@ errorCode createDocGrammar(EXIPSchema* schema, QNameID* elQnameArr, Index qnameC
+ 	// TODO: consider ignoring this rule as well. In exipg generation as well ...
+ 
+ 	/* Part 1 */
+-	tmp_rule->production = (Production*) memManagedAllocate(&schema->memList, sizeof(Production));
++	production = (Production*) memManagedAllocate(&schema->memList, sizeof(Production));
++	tmp_rule->production = production;
+ 	if(tmp_rule->production == NULL)
+ 		return EXIP_MEMORY_ALLOCATION_ERROR;
+ 
+-	SET_PROD_EXI_EVENT(tmp_rule->production[0].content, EVENT_ED);
+-	SET_PROD_NON_TERM(tmp_rule->production[0].content, GR_VOID_NON_TERMINAL);
+-	tmp_rule->production[0].typeId = INDEX_MAX;
+-	tmp_rule->production[0].qnameId.uriId = URI_MAX;
+-	tmp_rule->production[0].qnameId.lnId = LN_MAX;
++	SET_PROD_EXI_EVENT(production[0].content, EVENT_ED);
++	SET_PROD_NON_TERM(production[0].content, GR_VOID_NON_TERMINAL);
++	production[0].typeId = INDEX_MAX;
++	production[0].qnameId.uriId = URI_MAX;
++	production[0].qnameId.lnId = LN_MAX;
+ 
+ 	tmp_rule->pCount = 1;
+ 	tmp_rule->meta = 0;
+@@ -238,6 +242,7 @@ void popGrammar(EXIGrammarStack** gStack)
+ errorCode createFragmentGrammar(EXIPSchema* schema, QNameID* elQnameArr, Index qnameCount)
+ {
+ 	GrammarRule* tmp_rule;
++	Production* production;
+ 
+ 	schema->docGrammar.count = DEF_FRAG_GRAMMAR_RULE_NUMBER;
+ 	schema->docGrammar.props = 0;
+@@ -261,7 +266,8 @@ errorCode createFragmentGrammar(EXIPSchema* schema, QNameID* elQnameArr, Index q
+ 		SET_SCHEMA_GR(schema->docGrammar.props);
+ 		tmp_code1 = qnameCount + 2;
+ 
+-		tmp_rule->production = (Production*) memManagedAllocate(&schema->memList, sizeof(Production)*tmp_code1);
++		production = (Production*) memManagedAllocate(&schema->memList, sizeof(Production)*tmp_code1);
++		tmp_rule->production = production;
+ 		if(tmp_rule->production == NULL)
+ 			return EXIP_MEMORY_ALLOCATION_ERROR;
+ 
+@@ -277,16 +283,17 @@ errorCode createFragmentGrammar(EXIPSchema* schema, QNameID* elQnameArr, Index q
+ 
+ 		for(e = 0; e < qnameCount; e++)
+ 		{
+-			SET_PROD_EXI_EVENT(tmp_rule->production[qnameCount - e].content, EVENT_SE_QNAME);
+-			SET_PROD_NON_TERM(tmp_rule->production[qnameCount - e].content, GR_FRAGMENT_CONTENT);
+-			tmp_rule->production[qnameCount - e].typeId = GET_LN_URI_QNAME(schema->uriTable, elQnameArr[e]).elemGrammar;
+-			tmp_rule->production[qnameCount - e].qnameId = elQnameArr[e];
++			SET_PROD_EXI_EVENT(production[qnameCount - e].content, EVENT_SE_QNAME);
++			SET_PROD_NON_TERM(production[qnameCount - e].content, GR_FRAGMENT_CONTENT);
++			production[qnameCount - e].typeId = GET_LN_URI_QNAME(schema->uriTable, elQnameArr[e]).elemGrammar;
++			production[qnameCount - e].qnameId = elQnameArr[e];
+ 		}
+ 		tmp_rule->pCount = tmp_code1;
+ 	}
+ 	else
+ 	{
+-		tmp_rule->production = (Production*) memManagedAllocate(&schema->memList, sizeof(Production)*2);
++		production = (Production*) memManagedAllocate(&schema->memList, sizeof(Production)*2);
++		tmp_rule->production = production;
+ 		if(tmp_rule->production == NULL)
+ 			return EXIP_MEMORY_ALLOCATION_ERROR;
+ 
+@@ -300,17 +307,17 @@ errorCode createFragmentGrammar(EXIPSchema* schema, QNameID* elQnameArr, Index q
+ 	 *				ED						1
+ 	 */
+ 
+-	SET_PROD_EXI_EVENT(tmp_rule->production[0].content, EVENT_ED);
+-	SET_PROD_NON_TERM(tmp_rule->production[0].content, GR_VOID_NON_TERMINAL);
+-	tmp_rule->production[0].typeId = INDEX_MAX;
+-	tmp_rule->production[0].qnameId.uriId = URI_MAX;
+-	tmp_rule->production[0].qnameId.lnId = LN_MAX;
++	SET_PROD_EXI_EVENT(production[0].content, EVENT_ED);
++	SET_PROD_NON_TERM(production[0].content, GR_VOID_NON_TERMINAL);
++	production[0].typeId = INDEX_MAX;
++	production[0].qnameId.uriId = URI_MAX;
++	production[0].qnameId.lnId = LN_MAX;
+ 
+-	SET_PROD_EXI_EVENT(tmp_rule->production[1].content, EVENT_SE_ALL);
+-	SET_PROD_NON_TERM(tmp_rule->production[1].content, GR_FRAGMENT_CONTENT);
+-	tmp_rule->production[1].typeId = INDEX_MAX;
+-	tmp_rule->production[1].qnameId.uriId = URI_MAX;
+-	tmp_rule->production[1].qnameId.lnId = LN_MAX;
++	SET_PROD_EXI_EVENT(production[1].content, EVENT_SE_ALL);
++	SET_PROD_NON_TERM(production[1].content, GR_FRAGMENT_CONTENT);
++	production[1].typeId = INDEX_MAX;
++	production[1].qnameId.uriId = URI_MAX;
++	production[1].qnameId.lnId = LN_MAX;
+ 
+ 	return EXIP_OK;
+ }
+@@ -424,7 +431,7 @@ static void writeValueTypeString(EXIType exiType)
+ errorCode printGrammarRule(SmallIndex nonTermID, GrammarRule* rule, EXIPSchema *schema)
+ {
+ 	Index j = 0;
+-	Production* tmpProd;
++	const Production* tmpProd;
+ 	EXIType exiType = VALUE_TYPE_NONE;
+ 
+ 	DEBUG_MSG(INFO, EXIP_DEBUG, ("\n>RULE\n"));
+@@ -453,7 +460,7 @@ errorCode printGrammarRule(SmallIndex nonTermID, GrammarRule* rule, EXIPSchema *
+ 				break;
+ 			case EVENT_SE_QNAME:
+ 			{
+-				QNameID *qname = &tmpProd->qnameId;
++				const QNameID *qname = &tmpProd->qnameId;
+ 				localName = &(GET_LN_URI_P_QNAME(schema->uriTable, qname).lnStr);
+ 				DEBUG_MSG(INFO, EXIP_DEBUG, ("SE (qname: %u:%u) ", (unsigned int) qname->uriId, (unsigned int) qname->lnId));
+ 				break;
+@@ -469,7 +476,7 @@ errorCode printGrammarRule(SmallIndex nonTermID, GrammarRule* rule, EXIPSchema *
+ 				break;
+ 			case EVENT_AT_QNAME:
+ 			{
+-				QNameID *qname = &tmpProd->qnameId;
++				const QNameID *qname = &tmpProd->qnameId;
+ 				localName = &(GET_LN_URI_P_QNAME(schema->uriTable, qname).lnStr);
+ 				DEBUG_MSG(INFO, EXIP_DEBUG, ("AT (qname %u:%u) ", (unsigned int) tmpProd->qnameId.uriId, (unsigned int) tmpProd->qnameId.lnId));
+ 				writeValueTypeString(exiType);
+diff --git a/src/grammarGen/src/protoGrammars.c b/src/grammarGen/src/protoGrammars.c
+index e4e7474..a584e3b 100644
+--- a/src/grammarGen/src/protoGrammars.c
++++ b/src/grammarGen/src/protoGrammars.c
+@@ -57,6 +57,7 @@ errorCode convertProtoGrammar(AllocList* memlist, ProtoGrammar* pg, EXIGrammar*
+ {
+ 	Index ruleIter;
+ 	Index prodIter;
++	Production* production;
+ 	uint16_t attrCount;
+ 	bool hasEE;
+ 
+@@ -74,7 +75,8 @@ errorCode convertProtoGrammar(AllocList* memlist, ProtoGrammar* pg, EXIGrammar*
+ 		attrCount = 0;
+ 		hasEE = false;
+ 
+-		exiGrammar->rule[ruleIter].production = (Production*) memManagedAllocate(memlist, sizeof(Production)*pg->rule[ruleIter].count);
++		production = (Production*) memManagedAllocate(memlist, sizeof(Production)*pg->rule[ruleIter].count);
++		exiGrammar->rule[ruleIter].production = production;
+ 		if(exiGrammar->rule[ruleIter].production == NULL)
+ 			return EXIP_MEMORY_ALLOCATION_ERROR;
+ 
+@@ -87,7 +89,7 @@ errorCode convertProtoGrammar(AllocList* memlist, ProtoGrammar* pg, EXIGrammar*
+ 				attrCount++;
+ 			else if(GET_PROD_EXI_EVENT(pg->rule[ruleIter].prod[prodIter].content) == EVENT_EE)
+ 				hasEE = true;
+-			exiGrammar->rule[ruleIter].production[prodIter] = pg->rule[ruleIter].prod[prodIter];
++			production[prodIter] = pg->rule[ruleIter].prod[prodIter];
+ 		}
+ 
+ 		RULE_SET_AT_COUNT(exiGrammar->rule[ruleIter].meta, attrCount);

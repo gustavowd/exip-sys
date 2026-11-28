@@ -77,7 +77,7 @@ fn exip_source(out_dir: &Path) -> PathBuf {
 }
 
 /// Applies `patches/*.patch` (sorted by name) to the pinned EXIP checkout.
-/// They harden the decoder against untrusted input; see each patch header.
+/// See each patch header for its purpose.
 /// Not applied when `EXIP_DIR` is set: that source is used as is.
 fn apply_patches(exip: &Path) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("patches");
@@ -152,6 +152,7 @@ fn main() {
     println!("cargo:rerun-if-changed=wrapper.h");
     println!("cargo:rerun-if-changed=patches");
     println!("cargo:rerun-if-changed=csrc/sep_schema_shim.c");
+    println!("cargo:rerun-if-changed=grammar/sep_grammar.c");
     println!("cargo:rerun-if-changed=csrc/sep_exi_glue.c");
     println!("cargo:rerun-if-changed=csrc/sep_exi_enc.c");
     println!("cargo:rerun-if-env-changed=EXIP_DIR");
